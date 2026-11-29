@@ -116,6 +116,25 @@ def attack_4_and_5_server_dump_and_privilege_escalation() -> None:
     import tempfile
     from pathlib import Path
 
+    def b64(data: bytes) -> str:
+        return base64.b64encode(data).decode()
+
+    # Identidades reales: Eva abre una sesion X3DH con Bob y cifra un mensaje de verdad
+    bob_sig_priv, bob_sig_pub = generate_ed25519_keypair()
+    _, bob_ik_dh = generate_x25519_keypair()
+    _, bob_spk_pub = generate_x25519_keypair()
+    bob_spk_sig = sign_prekey(bob_sig_priv, bob_spk_pub)
+    eva_sig_priv, eva_sig_pub = generate_ed25519_keypair()
+    eva_ik_priv, eva_ik_dh = generate_x25519_keypair()
+    _, eva_spk_pub = generate_x25519_keypair()
+    eva_spk_sig = sign_prekey(eva_sig_priv, eva_spk_pub)
+
+    secreto = "Bob, la clave del laboratorio es 4815"
+    eva_sess = ChatSession.initiate_x3dh(
+        eva_ik_priv, eva_ik_dh, PreKeyBundle(bob_sig_pub, bob_ik_dh, bob_spk_pub, bob_spk_sig)
+    )
+    pkt = eva_sess.encrypt_message(secreto)
+
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         database.DB_PATH = Path(tmpdir) / "stride_test.db"
         database.init_db()
@@ -124,18 +143,18 @@ def attack_4_and_5_server_dump_and_privilege_escalation() -> None:
             client.post("/register", json={
                 "username": "bob",
                 "password": "QWERty123+",
-                "ik_sig_pub": "pub1",
-                "ik_dh_pub": "pub2",
-                "spk_pub": "pub3",
-                "spk_sig": "sig1",
+                "ik_sig_pub": b64(bob_sig_pub),
+                "ik_dh_pub": b64(bob_ik_dh),
+                "spk_pub": b64(bob_spk_pub),
+                "spk_sig": b64(bob_spk_sig),
             })
             client.post("/register", json={
                 "username": "eva",
                 "password": "QWERty123!",
-                "ik_sig_pub": "pub4",
-                "ik_dh_pub": "pub5",
-                "spk_pub": "pub6",
-                "spk_sig": "sig2",
+                "ik_sig_pub": b64(eva_sig_pub),
+                "ik_dh_pub": b64(eva_ik_dh),
+                "spk_pub": b64(eva_spk_pub),
+                "spk_sig": b64(eva_spk_sig),
             })
 
             token_eva = client.post("/login", json={
@@ -143,17 +162,17 @@ def attack_4_and_5_server_dump_and_privilege_escalation() -> None:
                 "password": "QWERty123!",
             }).json()["access_token"]
 
-            # Eva envía un mensaje cifrado a Bob
+            # Eva envía a Bob el paquete cifrado con AES-256-GCM
             client.post(
                 "/messages",
                 headers={"Authorization": f"Bearer {token_eva}"},
                 json={
                     "recipient": "bob",
-                    "sender_ik_dh": "pub5",
-                    "ephemeral_pub": "ek_eva",
-                    "counter": 0,
-                    "nonce": "nonce_12B",
-                    "ciphertext": base64.b64encode(b"secreto_cifrado_gcm").decode(),
+                    "sender_ik_dh": b64(pkt.sender_ik_dh),
+                    "ephemeral_pub": b64(pkt.ephemeral_pub),
+                    "counter": pkt.counter,
+                    "nonce": b64(pkt.nonce),
+                    "ciphertext": b64(pkt.ciphertext),
                 },
             )
 
@@ -162,11 +181,26 @@ def attack_4_and_5_server_dump_and_privilege_escalation() -> None:
             user_row = conn.execute("SELECT username, password_hash FROM users WHERE username='bob'").fetchone()
             session_row = conn.execute("SELECT token_hash FROM sessions").fetchone()
             msg_row = conn.execute("SELECT recipient, ciphertext FROM mailbox").fetchone()
+            mailbox_dump = conn.execute("SELECT * FROM mailbox").fetchall()
             conn.close()
 
             print(f"VOLCADO BD: Hash contraseña Bob : {user_row[1][:38]}...")
             print(f"VOLCADO BD: Hash SHA-256 token  : {session_row[0][:38]}...")
-            print(f"VOLCADO BD: Buzón cifrado       : {msg_row}")
+            print(f"VOLCADO BD: Buzón cifrado       : ('{msg_row[0]}', '{msg_row[1][:38]}...')")
+
+            # El atacante decodifica todo el Base64 del volcado y busca el texto plano
+            dump_bytes = repr(mailbox_dump).encode() + database.DB_PATH.read_bytes()
+            for row in mailbox_dump:
+                for value in row:
+                    try:
+                        dump_bytes += base64.b64decode(str(value), validate=True)
+                    except ValueError:
+                        pass
+            if secreto.encode() in dump_bytes:
+                print("FALLO: el texto plano aparece en el volcado del servidor")
+            else:
+                print("MITIGADO, el texto plano no aparece en el volcado (ni decodificando el Base64): "
+                      "el servidor solo guarda AES-256-GCM")
 
             # Elevation of Privilege: Eva intenta consultar el buzón con su token;
             # el servidor solo filtra por el dueño del token y jamás expone los mensajes de Bob.
@@ -174,6 +208,58 @@ def attack_4_and_5_server_dump_and_privilege_escalation() -> None:
                 "/messages", headers={"Authorization": f"Bearer {token_eva}"}
             ).json()
             print(f"MITIGADO, Eva consulta /messages con su token y obtiene: {eva_inbox} (0 mensajes de Bob)")
+
+
+def attack_6_forward_secrecy_key_leak() -> None:
+    banner("INFORMATION DISCLOSURE: se filtra la clave del mensaje actual (Forward Secrecy)")
+
+    alice_priv, alice_pub = generate_x25519_keypair()
+    bob_sig_priv, bob_sig_pub = generate_ed25519_keypair()
+    bob_priv, bob_pub = generate_x25519_keypair()
+    bob_spk_priv, bob_spk_pub = generate_x25519_keypair()
+    bundle = PreKeyBundle(bob_sig_pub, bob_pub, bob_spk_pub, sign_prekey(bob_sig_priv, bob_spk_pub))
+
+    alice = ChatSession.initiate_x3dh(alice_priv, alice_pub, bundle)
+    textos = ["Mensaje 0: clave del wifi", "Mensaje 1: PIN de la tarjeta", "Mensaje 2: nos vemos a las 6"]
+    capturados = [alice.encrypt_message(t) for t in textos]  # El atacante captura todo en la red
+
+    bob = ChatSession.accept_x3dh(bob_priv, bob_pub, bob_spk_priv, alice_pub, capturados[0].ephemeral_pub)
+    bob.decrypt_message(capturados[0])
+    bob.decrypt_message(capturados[1])
+
+    # Compromiso: el atacante obtiene la clave de cadena actual CK_2 y de ella MK_2
+    ck_actual = bob.recv_chain_key
+    mk_actual, _ = ChatSession._kdf_chain(ck_actual)
+
+    def ad(n: int) -> bytes:  # Los datos asociados son públicos: identidades y contador
+        return bob._build_associated_data(alice_pub, bob_pub, n)
+
+    pkt2 = capturados[2]
+    print(f"Con MK_2 filtrada, el atacante lee el mensaje actual: "
+          f"'{decrypt_aes_gcm(mk_actual, pkt2.nonce, pkt2.ciphertext, ad(2)).decode()}'")
+
+    # Intenta leer los mensajes ANTERIORES con MK_2 y todo lo derivable hacia adelante desde CK_2
+    candidatas = [mk_actual]
+    ck = ck_actual
+    for _ in range(50):
+        mk, ck = ChatSession._kdf_chain(ck)
+        candidatas.append(mk)
+
+    for pkt in capturados[:2]:
+        leido = False
+        for clave in candidatas:
+            try:
+                decrypt_aes_gcm(clave, pkt.nonce, pkt.ciphertext, ad(pkt.counter))
+                leido = True
+                break
+            except InvalidTag:
+                pass
+        if leido:
+            print(f"FALLO: el atacante descifró el mensaje anterior n={pkt.counter}")
+        else:
+            print(f"MITIGADO, mensaje anterior n={pkt.counter} sigue protegido: "
+                  f"{len(candidatas)} claves probadas, todas con InvalidTag")
+
 
 def attack_6_forged_packet_injection() -> None:
     banner("TAMPERING / DoS: Inyeccion de paquete falso con contador adelantado")
@@ -244,5 +330,6 @@ if __name__ == "__main__":
     attack_4_and_5_server_dump_and_privilege_escalation()
     attack_6_forged_packet_injection()
     attack_7_signing_key_substitution()
+    attack_6_forward_secrecy_key_leak()
     print("\nRESUMEN: Todas las defensas STRIDE verificadas con éxito")
     
