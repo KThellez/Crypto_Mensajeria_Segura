@@ -55,9 +55,9 @@ def _default_ssl_cert_file() -> Optional[str]:
 
 def _default_server_url() -> str:
     """
-    Usa HTTPS por defecto si existe el certificado TLS; si no, HTTP local.
+    El servidor solo escucha HTTPS, así que el valor por defecto siempre es HTTPS.
     """
-    return "https://127.0.0.1:8000" if _default_ssl_cert_file() else "http://127.0.0.1:8000"
+    return "https://127.0.0.1:8000"
 
 
 SERVER_URL = os.getenv("SERVER_URL") or _default_server_url()

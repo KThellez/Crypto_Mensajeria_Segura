@@ -1,0 +1,13 @@
+venv/
+.git/
+.vscode/
+__pycache__/
+.pytest_cache/
+certs/
+*.pem
+*.key
+*_vault.json
+*.db
+*.bd
+*.sqlite3
+.env

@@ -14,12 +14,6 @@ Implementación en Python de un sistema de mensajería cifrada extremo a extremo
 * **Almacenamiento y autenticación:** `Argon2ID` (64 MiB, 3 iteraciones y 4 hilos) para bóvedas locales cifradas y contraseñas en servidor, tokens de sesión de 256 bits almacenados como hash `SHA-256`.
 
 
-## Instalción Local
-```powershell
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements.txt
-
-```
 ## Estructura del Proyecto
 
 ```text
@@ -27,45 +21,169 @@ python -m venv venv
 │   ├── crypto_utils.py   # Primitivas: Ed25519, X25519, HKDF, HMAC, AES-256-GCM, Argon2id
 │   ├── session.py        # Motor del protocolo: acuerdo X3DH, ratchet simétrico y anti-replay
 │   └── cli.py            # Cliente de consola, gestión de bóveda cifrada y Safety Number
+├── ui/
+│   ├── app.py            # Cliente web (FastAPI) que usa el mismo motor del cliente
+│   └── static/           # Interfaz HTML del chat
 ├── server/
 │   ├── database.py       # Esquema SQLite (bundles públicos, hashes de sesión y buzón cifrado)
 │   └── main.py           # API REST en FastAPI (registro, autenticación Bearer y buzón)
 ├── attacks/
 │   └── stride_attacks.py # Simulación y validación de defensas frente a amenazas STRIDE
+├── scripts/
+│   └── gen_cert.py       # Genera el certificado TLS autofirmado en certs/ (si no existe)
 ├── test/                 # Suite de pruebas unitarias y de integración (pytest)
 ├── Dockerfile            # Imagen del servidor FastAPI con soporte TLS
-└── docker-compose.yml    # Orquestación del servicio
+└── docker-compose.yml    # Servidor + 3 clientes web (puertos 8082, 8083 y 8084)
 ```
 
 
-## Test
-* **Pruebas unitarias:** integracion con pytest 
-```powershell
-.\venv\Scripts\python.exe -m pytest -v
-```
-* **Simulación de ataques Stride:** Se simulan ataques tipo (Spoofing, Tampering, Replay, Information Disclosure, Elevation of Privilege)
-```powershell
-.\venv\Scripts\python.exe -m attacks.stride_attacks
-```
-* **Cifrado TLS:** Genera un cifrado TLS autofirmado local en certs/.. (cert.pem y key.pem) y levanta el servidor
-```powershell
-mkdir certs -Force
-.\venv\Scripts\python.exe -c "import datetime, ipaddress; from cryptography import x509; from cryptography.x509.oid import NameOID; from cryptography.hazmat.primitives import hashes, serialization; from cryptography.hazmat.primitives.asymmetric import rsa; key = rsa.generate_private_key(65537, 2048); name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')]); cert = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(datetime.datetime.now(datetime.timezone.utc)).not_valid_after(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=365)).add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost'), x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False).sign(key, hashes.SHA256()); open('certs/key.pem', 'wb').write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())); open('certs/cert.pem', 'wb').write(cert.public_bytes(serialization.Encoding.PEM)); print('Certificado generado en certs/')"
-```
-
-```powershell
-.\venv\Scripts\python.exe -m uvicorn server.main:app --ssl-keyfile certs/key.pem --ssl-certfile certs/cert.pem
 
 
+## Puesta en marcha desde cero
+
+Sigue los pasos en este orden. Cada paso trae el comando para **Windows (PowerShell)** y para **Linux/macOS (bash)**. Todos se ejecutan desde la raíz del proyecto. Requisito: Python 3.12 o superior (y Docker solo si eliges la opción A del paso 5).
+
+### 1. Clonar el repositorio
+
+```bash
+git clone https://github.com/KThellez/Crypto_Mensajeria_Segura.git
+cd Crypto_Mensajeria_Segura
 ```
-para levantar con docker:
+
+### 2. Crear el entorno virtual
+
 ```powershell
+# Windows (PowerShell)
+python -m venv venv
+```
+
+```bash
+# Linux/macOS (bash)
+python3 -m venv venv
+```
+
+### 3. Instalar dependencias
+
+```powershell
+# Windows (PowerShell)
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+```bash
+# Linux/macOS (bash)
+venv/bin/python -m pip install -r requirements.txt
+```
+
+### 4. Generar el certificado TLS
+
+Crea `certs/cert.pem` y `certs/key.pem` (RSA 2048, autofirmado, válido 365 días para `localhost`, `server` y `127.0.0.1`). Si ya existen, no los sobrescribe. Los `.pem` están en `.gitignore` y nunca se suben al repositorio.
+
+```powershell
+# Windows (PowerShell)
+.\venv\Scripts\python.exe scripts\gen_cert.py
+```
+
+```bash
+# Linux/macOS (bash)
+venv/bin/python scripts/gen_cert.py
+```
+
+Con Docker (opción A) este paso es opcional: el contenedor del servidor genera el certificado si falta y lo deja en `./certs` del host.
+
+### 5. Levantar el servidor (elige A o B)
+
+**A. Con Docker:** levanta el servidor en `https://127.0.0.1:8000` y tres clientes web en http://127.0.0.1:8082, http://127.0.0.1:8083 y http://127.0.0.1:8084.
+
+```bash
 docker compose up --build
 ```
 
-* **Conectar clientes:** en terminales diferentes puedes abrir cuantos clientes desees:
+**B. En local:** deja esta terminal abierta; el servidor queda en `https://127.0.0.1:8000`.
+
 ```powershell
+# Windows (PowerShell)
+.\venv\Scripts\python.exe -m uvicorn server.main:app --ssl-keyfile certs/key.pem --ssl-certfile certs/cert.pem
+```
+
+```bash
+# Linux/macOS (bash)
+venv/bin/python -m uvicorn server.main:app --ssl-keyfile certs/key.pem --ssl-certfile certs/cert.pem
+```
+
+Para comprobar que responde, abre https://127.0.0.1:8000/docs (el navegador avisará que el certificado es autofirmado) o usa `curl -k https://127.0.0.1:8000/docs`.
+
+### 6. Conectar clientes
+
+Abre una terminal nueva por cada usuario.
+
+**Cliente de consola:**
+
+```powershell
+# Windows (PowerShell)
 $env:SERVER_URL="https://127.0.0.1:8000"
 $env:SSL_CERT_FILE="certs\cert.pem"
 .\venv\Scripts\python.exe -m client.cli
 ```
+
+```bash
+# Linux/macOS (bash)
+export SERVER_URL="https://127.0.0.1:8000"
+export SSL_CERT_FILE="certs/cert.pem"
+venv/bin/python -m client.cli
+```
+
+**Cliente web (solo con la opción B; en Docker ya están en 8082, 8083 y 8084):** cada proceso atiende a un usuario, así que usa un puerto distinto por usuario (8082, 8083...) y abre http://127.0.0.1:8082 en el navegador.
+
+```powershell
+# Windows (PowerShell)
+$env:SERVER_URL="https://127.0.0.1:8000"
+$env:SSL_CERT_FILE="certs\cert.pem"
+$env:WEB_UI_PORT="8082"
+.\venv\Scripts\python.exe -m ui.app
+```
+
+```bash
+# Linux/macOS (bash)
+export SERVER_URL="https://127.0.0.1:8000"
+export SSL_CERT_FILE="certs/cert.pem"
+WEB_UI_PORT=8082 venv/bin/python -m ui.app
+```
+
+### 7. Correr las pruebas
+
+No necesitan el servidor levantado: usan un `TestClient` en memoria y una base de datos temporal. Funcionan aunque `SSL_CERT_FILE` esté definido.
+
+```powershell
+# Windows (PowerShell)
+.\venv\Scripts\python.exe -m pytest test -v
+```
+
+```bash
+# Linux/macOS (bash)
+venv/bin/python -m pytest test -v
+```
+
+### 8. Correr la simulación de ataques STRIDE
+
+```powershell
+# Windows (PowerShell)
+.\venv\Scripts\python.exe -m attacks.stride_attacks
+```
+
+```bash
+# Linux/macOS (bash)
+venv/bin/python -m attacks.stride_attacks
+```
+
+Cada ataque imprime `MITIGADO` si la defensa funciona:
+
+| Ataque | Amenaza STRIDE | Defensa |
+|---|---|---|
+| 1. El servidor sustituye la SPK de Bob | Spoofing | Firma Ed25519 de la Signed PreKey |
+| 2. Se altera 1 byte del paquete cifrado | Tampering | Etiqueta de autenticación de AES-256-GCM |
+| 3. Se reenvía un mensaje capturado | Tampering (Replay) | Contador anti-replay del ratchet |
+| 4. Volcado de la base de datos del servidor | Information Disclosure | Argon2id, hash SHA-256 de tokens y buzón solo con AES-256-GCM |
+| 5. Eva lee el buzón de Bob con su token | Elevation of Privilege | El buzón se filtra por el dueño del token |
+| 6. Se filtra la clave del mensaje actual | Information Disclosure (forward secrecy) | Ratchet de un solo sentido: los mensajes anteriores siguen protegidos |
+| Extra: paquete falso con contador adelantado | Tampering / DoS | El estado de la sesión no cambia si falla el descifrado |
+| Extra: el servidor sustituye IK_sig de Bob | Spoofing | El Safety Number cubre IK_sig y IK_dh y delata el MITM |
